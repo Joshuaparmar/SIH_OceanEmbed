@@ -643,17 +643,38 @@ def validate_output(out_path: Path, inv: Inventory, first_file_info: dict, year:
             if np.issubdtype(vals.dtype, np.number):
                 log.info("%s range: [%s, %s]  (%d points)", cname, vals.min(), vals.max(), len(vals))
 
+
         for var in data_vars:
             da = ds[var]
             fill = da.encoding.get("_FillValue", da.attrs.get("_FillValue"))
-            vals = da.values
-            if fill is not None and not np.isnan(fill):
-                n_missing = int(np.sum(vals == fill))
-            else:
-                n_missing = int(np.sum(np.isnan(vals))) if np.issubdtype(vals.dtype, np.floating) else 0
-            pct = 100.0 * n_missing / vals.size
-            log.info("  %s: units=%s missing=%d/%d (%.3f%%)", var, da.attrs.get("units"),
-                      n_missing, vals.size, pct)
+
+            # Validate in small time chunks to avoid loading the full
+            # multi-gigabyte variable into RAM.
+            n_missing = 0
+            n_total = int(da.size)
+            chunk_size = 7
+
+            for start_idx in range(0, da.sizes.get("time", 1), chunk_size):
+                if "time" in da.dims:
+                    chunk = da.isel(
+                        time=slice(start_idx, start_idx + chunk_size)
+                    ).values
+                else:
+                    chunk = da.values
+
+                if fill is not None and not np.isnan(fill):
+                    n_missing += int(np.count_nonzero(chunk == fill))
+                elif np.issubdtype(chunk.dtype, np.floating):
+                    n_missing += int(np.count_nonzero(np.isnan(chunk)))
+
+                del chunk
+
+            pct = 100.0 * n_missing / n_total if n_total else 0.0
+            log.info(
+                "  %s: units=%s missing=%d/%d (%.3f%%)",
+                var, da.attrs.get("units"), n_missing, n_total, pct
+            )
+
 
         orig_vars = set(first_file_info["data_vars"].keys())
         merged_vars = set(data_vars)
