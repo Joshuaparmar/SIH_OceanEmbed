@@ -24,49 +24,51 @@ test coverage were extended.
 
 ```
 
+
+```mermaid
 flowchart TB
     A(["Input Tensor<br/>[B, C, H, W]"])
 
-    subgraph ENC["ENCODER PATH"]
+    subgraph Encoder["ENCODER"]
         direction TB
-        B["Input Conv Block<br/>C → base_channels"]
+        B["Input Conv Block"]
         E0["Encoder Block 0<br/>Conv + CBAM"]
-        D0["Downsample × 2"]
+        D0["Downsample ×2"]
         E1["Encoder Block 1<br/>Conv + CBAM"]
-        D1["Downsample × 2"]
+        D1["Downsample ×2"]
         E2["Encoder Block 2<br/>Conv + CBAM"]
-        D2["Downsample × 2"]
+        D2["Downsample ×2"]
 
         B --> E0 --> D0 --> E1 --> D1 --> E2 --> D2
     end
 
     BN["BOTTLENECK<br/>Conv + CBAM<br/>Compact Spatial Embedding"]
 
-    subgraph DEC["DECODER PATH"]
+    subgraph Decoder["DECODER"]
         direction TB
-        U0["Decoder Block 0<br/>Upsample + Concat Skip 2<br/>Conv + CBAM"]
-        U1["Decoder Block 1<br/>Upsample + Concat Skip 1<br/>Conv + CBAM"]
-        U2["Decoder Block 2<br/>Upsample + Concat Skip 0<br/>Conv + CBAM"]
+        U0["Decoder Block 0<br/>Upsample + Skip 2 + CBAM"]
+        U1["Decoder Block 1<br/>Upsample + Skip 1 + CBAM"]
+        U2["Decoder Block 2<br/>Upsample + Skip 0 + CBAM"]
 
         U0 --> U1 --> U2
     end
 
-    O["1 × 1 Conv Output Head<br/>D Channels · No Activation"]
+    O["1×1 Conv Output Head<br/>D Channels · No Activation"]
     Y(["Output Tensor<br/>[B, D, H, W]"])
 
     A --> B
     D2 --> BN --> U0
     U2 --> O --> Y
 
-    E2 -. "Skip 2" .-> U0
-    E1 -. "Skip 1" .-> U1
-    B -. "Skip 0" .-> U2
+    E2 -.->|Skip 2| U0
+    E1 -.->|Skip 1| U1
+    B -.->|Skip 0| U2
 
-    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
-    classDef encoder fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
-    classDef decoder fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
-    classDef bottleneck fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:2px
-    classDef output fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef encoder fill:#dcfce7,stroke:#16a34a,color:#14532d
+    classDef decoder fill:#fef3c7,stroke:#d97706,color:#78350f
+    classDef bottleneck fill:#f3e8ff,stroke:#9333ea,color:#581c87
+    classDef output fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
 
     class A,Y input
     class B,E0,D0,E1,D1,E2,D2 encoder
@@ -74,8 +76,9 @@ flowchart TB
     class BN bottleneck
     class O output
 
-    style ENC fill:#f0fdf4,stroke:#16a34a,stroke-width:2px
-    style DEC fill:#fffbeb,stroke:#d97706,stroke-width:2px
+    style Encoder fill:#f0fdf4,stroke:#16a34a
+    style Decoder fill:#fffbeb,stroke:#d97706
+```
 
 ```
 
