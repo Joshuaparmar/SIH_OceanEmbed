@@ -1,430 +1,533 @@
-# OceanEmbed — CBAM U-Net Model Implementation
+# OceanEmbed — CBAM U-Net Model
 
-Satellite Embedding-Based Deep Learning Framework for Reconstruction of
-Subsurface Ocean Temperature from Surface Ocean Observations (SIH 2026).
+**Satellite Embedding-Based Deep Learning Framework for Reconstruction of Subsurface Ocean Temperature from Surface Ocean Observations**  
+**Project:** Smart India Hackathon 2026 (SIH26066)
 
-**Scope of this stage:** this delivers only the model architecture and
-software-level validation (forward pass, backward pass, optimizer step,
-embedding extraction). No training on real data, no dataset loading, and
-no evaluation metrics are implemented — per the project brief, those
-depend on the preprocessing pipeline being developed separately. No
-scientific claims are made anywhere in this repo; every test tensor is
-`torch.randn` noise, used purely to check shapes, gradient flow, and
-numerical stability. **This is software validation, not scientific
-validation** — the model has not been trained or evaluated on real ocean
-data.
+> **Implementation scope:** This repository currently contains the CBAM U-Net model architecture and software-level validation. It does not yet include training on real ocean data, dataset loading, a complete training pipeline, or scientific evaluation metrics. All test inputs are randomly generated tensors (`torch.randn`) used to verify tensor shapes, gradient flow, and numerical stability. **Passing these tests is software validation, not scientific validation.**
 
-## 1. Architecture
+---
 
-CNN encoder-decoder / U-Net style network with CBAM (Convolutional Block
-Attention Module) attention integrated into every encoder, bottleneck,
-and decoder stage. Unchanged from the initial implementation in this
-revision — only configuration, validation, normalization options, and
-test coverage were extended.
+## Table of Contents
 
-```
+- [1. Overview](#1-overview)
+- [2. Model Architecture](#2-model-architecture)
+  - [Architecture Diagram](#architecture-diagram)
+  - [Architecture Components](#architecture-components)
+  - [CBAM Attention](#cbam-attention)
+  - [Skip-Connection Alignment](#skip-connection-alignment)
+  - [Spatial Embedding](#spatial-embedding)
+- [3. Input and Output Format](#3-input-and-output-format)
+- [4. Configuration](#4-configuration)
+  - [Configuration Validation](#configuration-validation)
+  - [Normalization Options](#normalization-options)
+- [5. Target-Depth Mapping](#5-target-depth-mapping)
+- [6. Repository Structure](#6-repository-structure)
+- [7. Running the Tests](#7-running-the-tests)
+- [8. Test Results](#8-test-results)
+- [9. Implementation Review](#9-implementation-review)
+- [10. Remaining Work and Integration Requirements](#10-remaining-work-and-integration-requirements)
 
+---
+
+## 1. Overview
+
+OceanEmbed uses a convolutional encoder-decoder architecture based on U-Net, with **Convolutional Block Attention Module (CBAM)** attention integrated into its encoder, bottleneck, and decoder stages.
+
+The model is designed to map surface-ocean observations to a multi-channel subsurface temperature prediction:
+
+- **Input:** surface variables represented as a tensor with `C` channels.
+- **Output:** predicted temperature values represented as a tensor with `D` depth channels.
+- **Spatial dimensions:** the input height and width are preserved in the output.
+
+The architecture is configurable: input channels, output depths, number of stages, channel widths, normalization, downsampling, and upsampling can be changed through `ModelConfig`.
+
+### Current implementation status
+
+| Component | Status |
+|---|---|
+| CBAM attention modules | Implemented |
+| U-Net encoder-decoder | Implemented |
+| Configurable model parameters | Implemented |
+| BatchNorm, GroupNorm, and no-normalization options | Implemented |
+| Odd and non-square input-size alignment | Implemented |
+| Bottleneck embedding extraction | Implemented |
+| Forward-pass validation | Tested |
+| Backward-pass and optimizer-step validation | Tested |
+| Real-data training | Not implemented |
+| Dataset loading and preprocessing integration | Not implemented in this repository |
+| Scientific evaluation metrics | Not implemented |
+
+The model architecture in this repository was retained while configuration, validation, normalization options, and test coverage were extended.
+
+---
+
+## 2. Model Architecture
+
+The network follows a U-Net-style encoder-decoder design. CBAM is integrated into every encoder block, the bottleneck, and every decoder block.
+
+### Architecture Diagram
 
 ```mermaid
 flowchart TB
     A(["Input Tensor<br/>[B, C, H, W]"])
 
-    subgraph Encoder["ENCODER"]
+    subgraph Encoder["ENCODER — Feature Extraction"]
         direction TB
-        B["Input Conv Block"]
-        E0["Encoder Block 0<br/>Conv + CBAM"]
+        B["Input Conv Block<br/>C → base_channels"]
+        E0["Encoder Block 0<br/>Double Conv + CBAM"]
         D0["Downsample ×2"]
-        E1["Encoder Block 1<br/>Conv + CBAM"]
+        E1["Encoder Block 1<br/>Double Conv + CBAM"]
         D1["Downsample ×2"]
-        E2["Encoder Block 2<br/>Conv + CBAM"]
+        E2["Encoder Block 2<br/>Double Conv + CBAM"]
         D2["Downsample ×2"]
 
         B --> E0 --> D0 --> E1 --> D1 --> E2 --> D2
     end
 
-    BN["BOTTLENECK<br/>Conv + CBAM<br/>Compact Spatial Embedding"]
+    BN["BOTTLENECK<br/>Convolution + CBAM<br/>Compact Spatial Embedding"]
 
-    subgraph Decoder["DECODER"]
+    subgraph Decoder["DECODER — Feature Reconstruction"]
         direction TB
-        U0["Decoder Block 0<br/>Upsample + Skip 2 + CBAM"]
-        U1["Decoder Block 1<br/>Upsample + Skip 1 + CBAM"]
-        U2["Decoder Block 2<br/>Upsample + Skip 0 + CBAM"]
+        U0["Decoder Block 0<br/>Upsample + Concatenate Skip 2<br/>Convolution + CBAM"]
+        U1["Decoder Block 1<br/>Upsample + Concatenate Skip 1<br/>Convolution + CBAM"]
+        U2["Decoder Block 2<br/>Upsample + Concatenate Skip 0<br/>Convolution + CBAM"]
 
         U0 --> U1 --> U2
     end
 
-    O["1×1 Conv Output Head<br/>D Channels · No Activation"]
+    O["1 × 1 Convolution Output Head<br/>D Channels · No Final Activation"]
     Y(["Output Tensor<br/>[B, D, H, W]"])
 
     A --> B
     D2 --> BN --> U0
     U2 --> O --> Y
 
-    E2 -.->|Skip 2| U0
-    E1 -.->|Skip 1| U1
-    B -.->|Skip 0| U2
+    E2 -. "Skip 2" .-> U0
+    E1 -. "Skip 1" .-> U1
+    E0 -. "Skip 0" .-> U2
 
-    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
     classDef encoder fill:#dcfce7,stroke:#16a34a,color:#14532d
     classDef decoder fill:#fef3c7,stroke:#d97706,color:#78350f
-    classDef bottleneck fill:#f3e8ff,stroke:#9333ea,color:#581c87
-    classDef output fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef bottleneck fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:2px
+    classDef output fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
 
-    class A,Y input
+    class A input
     class B,E0,D0,E1,D1,E2,D2 encoder
     class U0,U1,U2 decoder
     class BN bottleneck
-    class O output
+    class O,Y output
 
-    style Encoder fill:#f0fdf4,stroke:#16a34a
-    style Decoder fill:#fffbeb,stroke:#d97706
+    style Encoder fill:#f0fdf4,stroke:#16a34a,stroke-width:2px
+    style Decoder fill:#fffbeb,stroke:#d97706,stroke-width:2px
 ```
 
+### Architecture Components
+
+1. **Input convolution block**
+   - Maps the `C` input surface-variable channels to `base_channels`.
+
+2. **Encoder blocks**
+   - Each encoder block uses two convolution operations, with normalization and activation (`Conv → Norm → Activation`, repeated twice).
+   - CBAM attention is applied within the block.
+   - A separate downsampling operation follows each encoder stage.
+   - Downsampling halves the spatial dimensions.
+   - The channel count grows according to `channel_multiplier`, subject to `max_channels`.
+
+3. **Bottleneck**
+   - Processes the deepest, lowest-resolution feature map.
+   - Applies convolution and CBAM attention.
+   - Its output is the compact spatial embedding exposed by the model.
+
+4. **Decoder blocks**
+   - Upsample the incoming feature map.
+   - Concatenate the corresponding encoder skip connection along the channel dimension.
+   - Align spatial dimensions when necessary.
+   - Apply convolution and CBAM to fuse the combined features.
+
+5. **Output head**
+   - Uses a `1 × 1` convolution to produce `D` output channels.
+   - There is **no final sigmoid, softmax, or clamping operation**.
+   - This is a continuous regression output, not a classification output.
+
+### CBAM Attention
+
+CBAM is implemented in `models/cbam.py` and contains two sequential attention mechanisms.
+
+**1. Channel attention**
+
+- Applies global average pooling and global max pooling across the spatial dimensions.
+- Passes the pooled representations through a shared two-layer MLP, implemented using `1 × 1` convolutions.
+- Adds the results and applies a sigmoid function to obtain channel-wise attention weights.
+
+**2. Spatial attention**
+
+- Computes average and max projections across the channel dimension.
+- Concatenates the two projections into a two-channel feature map.
+- Applies a convolution followed by sigmoid to obtain spatial attention weights.
+
+The spatial-attention kernel size must be odd and at least `3`. Invalid values raise an explicit `ValueError`.
+
+The operations are applied sequentially:
+
+```text
+Input Feature Map
+       |
+       v
+Channel Attention
+       |
+       v
+Spatial Attention
+       |
+       v
+Refined Feature Map
 ```
 
-- **Input conv block**: maps the `C` surface variables to `base_channels`.
-- **Encoder blocks**: each is a double-conv block (Conv→Norm→Activation
-  ×2) with CBAM attention, followed by a separate `Downsample` (max-pool
-  or stride-2 conv) that halves H, W. Channel count grows by
-  `channel_multiplier` at each stage (capped at `max_channels`).
-- **Bottleneck**: the deepest, lowest-resolution feature map — the
-  compact learned embedding referenced in the project name. A CBAM
-  module is applied here too. See "Spatial embedding" below.
-- **Decoder blocks**: each upsamples (bilinear/nearest interpolation or
-  transposed conv), concatenates the corresponding encoder skip
-  connection (with automatic size alignment), then applies a conv block
-  + CBAM to fuse the combined features.
-- **Output head**: a single 1×1 convolution to `D` depth channels, with
-  **no final activation** (sigmoid/softmax would be wrong here — this is
-  continuous temperature regression, not classification). Confirmed by
-  code review this revision: no sigmoid/softmax/clamping exists anywhere
-  on the output path.
+This follows the sequential channel-then-spatial attention arrangement described in the original CBAM paper (Woo et al., 2018).
 
-### CBAM (Convolutional Block Attention Module)
+### Skip-Connection Alignment
 
-Implemented in `models/cbam.py` with two sequential sub-modules, applied
-inside each encoder/bottleneck/decoder block (not as a separate,
-disconnected model):
+Input dimensions are not necessarily divisible by `2^num_stages`. For example, the project brief includes a non-power-of-two spatial size such as `301 × 481`.
 
-1. **Channel attention** — global average- and max-pooling per channel,
-   passed through a shared 2-layer MLP (implemented as 1×1 convs), summed,
-   and passed through a sigmoid to produce a per-channel gate.
-2. **Spatial attention** — average- and max-pooling *across* channels,
-   concatenated into a 2-channel map, passed through a single conv +
-   sigmoid to produce a per-pixel gate. The kernel size must be odd and
-   `>= 3`; this revision replaced the previous Python `assert` with an
-   explicit `ValueError` that names the constraint.
+The decoder therefore does not assume that an upsampled feature map will automatically match the corresponding encoder feature map.
 
-`CBAM(x)`: channel attention is applied first, then spatial attention is
-applied to the channel-refined result — matching the original CBAM paper
-(Woo et al., 2018).
+The implementation in `models/blocks.py::_align_and_concat`:
 
-### Robust skip-connection alignment
+1. Upsamples toward the spatial size of the corresponding skip feature.
+2. Center-pads or center-crops the upsampled tensor when required.
+3. Concatenates the aligned tensors along the channel dimension.
 
-`H` and `W` are not guaranteed to be divisible by `2^num_stages` (e.g.
-the brief mentions 301×481 as a real but non-power-of-2 example), so the
-decoder does not assume the upsampled tensor exactly matches its skip
-connection's spatial size. Each decoder block upsamples toward the
-skip's target size, then center-pads or center-crops as needed before
-concatenating along the channel dimension
-(`models/blocks.py::_align_and_concat`). Re-verified this revision with
-both the 301×481 stress test and an additional odd/asymmetric case
-(67×53 with 4 stages).
+This behavior was tested with both `301 × 481` and an additional odd, asymmetric input size of `67 × 53` using four stages.
 
-### Spatial embedding (OceanEmbed bottleneck)
+### Spatial Embedding
 
-`CBAMUNet.forward_with_embedding(x)` returns `(prediction, embedding)`.
-The embedding is the bottleneck's output *after* its CBAM attention
-(when enabled):
+The model provides:
 
-```
-embedding shape: [B, C_bottleneck, H_bottleneck, W_bottleneck]
+```python
+prediction, embedding = model.forward_with_embedding(x)
 ```
 
-The encoder bottleneck acts as a compact spatial embedding that captures
-latent surface-ocean features at a lower spatial resolution. It is
-**not** pooled or flattened into a single vector — spatial structure
-within the embedding is preserved, which is why it is described as a
-spatial feature map rather than an embedding vector. `forward()` calls
-`forward_with_embedding()` internally and simply discards the embedding,
-so the two paths always stay in sync. The embedding is never detached
-from the autograd graph — gradients flow through it normally during
-training; callers who want a detached copy for offline analysis should
-call `.detach()` themselves.
+The embedding is the bottleneck output after CBAM attention, when CBAM is enabled.
 
-## 2. Input / Output Tensor Format
+Its shape is:
 
-| | Shape | Notes |
+```text
+[B, C_bottleneck, H_bottleneck, W_bottleneck]
+```
+
+The embedding is a **spatial feature map**, not a single flattened vector. Its spatial structure is preserved.
+
+Important implementation details:
+
+- `forward()` calls `forward_with_embedding()` internally and returns only the prediction.
+- The embedding remains connected to the autograd graph; it is not automatically detached.
+- Gradients can therefore flow through the embedding during training.
+- For detached analysis, callers can explicitly use `embedding.detach()`.
+
+---
+
+## 3. Input and Output Format
+
+The model uses PyTorch's channels-first tensor format.
+
+| Tensor | Shape | Description |
 |---|---|---|
-| Input | `[B, C, H, W]` | `C` = number of surface variables (configurable) |
-| Output | `[B, D, H, W]` | `D` = number of subsurface depths (configurable) |
+| Input | `[B, C, H, W]` | Surface-ocean input variables |
+| Output | `[B, D, H, W]` | Subsurface temperature prediction |
 
-`C`, `D`, `H`, and `W` are **never hardcoded** anywhere in the model
-code — re-checked this revision against the full file set (see
-"Hidden-assumptions review" below). `C` and `D` come from `ModelConfig`;
-`H` and `W` are inferred at runtime from the input tensor and preserved
-end-to-end.
+Where:
 
-### Example input variables
+- `B` = batch size
+- `C` = number of input surface-variable channels
+- `D` = number of output depth channels
+- `H` = input height
+- `W` = input width
 
-The project's currently intended surface input set:
+`C` and `D` are configured through `ModelConfig`. `H` and `W` are inferred from the input tensor at runtime and preserved in the output.
 
-- SST — Sea Surface Temperature
-- SSS — Sea Surface Salinity
-- SSH/SLA — Sea Surface Height or Sea Level Anomaly (which one depends on
-  the finalized dataset — these are **not** treated as interchangeable
-  by this model; whichever variable the preprocessing pipeline produces
-  is simply one of the `C` input channels, and its physical meaning must
-  be tracked in the preprocessing/documentation, not in this model)
-- Current eastward component (current-u)
-- Current northward component (current-v)
-- Wind eastward component (wind-u)
-- Wind northward component (wind-v)
-- Land-sea mask
+### Intended Surface Input Variables
 
-This set would currently suggest `[B, 8, H, W]`, but **the exact number
-and order of channels must match whatever the preprocessing pipeline
-finalizes** — this model places no constraint on which variables occupy
-which channel index, only on the total count `C`. `in_channels=5` /
-`out_depths=13` remain the defaults in `ModelConfig` only because they
-match an earlier working test spec; construct `ModelConfig(in_channels=8, ...)`
-(or whatever `C` turns out to be) once the pipeline is finalized.
+The currently intended input-variable set includes:
 
-## 3. Configurable Parameters
-
-All defined in `configs/model_config.py` (`ModelConfig` dataclass), with
-validation in `__post_init__` (see "Configuration validation" below):
-
-| Parameter | Meaning |
+| Variable | Description |
 |---|---|
-| `in_channels` (C) | number of surface input variables |
-| `out_depths` (D) | number of subsurface target depths |
-| `target_depths` | optional metadata: physical depth (m) per output channel — see below |
-| `base_channels` | channel count after the input conv |
-| `num_stages` | number of encoder downsampling stages |
-| `channel_multiplier` | channel growth factor per stage |
-| `max_channels` | cap on channel growth |
-| `use_cbam` | toggle CBAM attention on/off |
-| `cbam_reduction_ratio` | channel-attention MLP bottleneck ratio |
-| `cbam_spatial_kernel_size` | spatial-attention conv kernel size (odd, >= 3) |
-| `conv_kernel_size` | kernel size used in all conv blocks (odd, >= 1) |
-| `norm` | `"batch"`, `"group"`, or `"none"` |
-| `group_norm_groups` | requested GroupNorm group count (only used when `norm="group"`) |
-| `activation` | `"relu"` or `"leaky_relu"` |
-| `dropout` | dropout probability inside conv blocks, in `[0, 1]` |
-| `downsample_mode` | `"maxpool"` or `"stride"` |
-| `upsample_mode` | `"bilinear"`, `"nearest"`, or `"transpose"` |
+| SST | Sea Surface Temperature |
+| SSS | Sea Surface Salinity |
+| SSH/SLA | Sea Surface Height or Sea Level Anomaly |
+| Current-U | Eastward current component |
+| Current-V | Northward current component |
+| Wind-U | Eastward wind component |
+| Wind-V | Northward wind component |
+| Land-sea mask | Land/ocean mask |
 
-None of these have dataset-specific defaults baked into the architecture
-logic itself — `in_channels=5` / `out_depths=13` are only placeholders,
-trivially overridden by constructing a different `ModelConfig`.
+This list suggests eight channels if all variables are included. However, the final channel count and ordering must be determined by the preprocessing pipeline.
 
-### Configuration validation
+**Important:** SSH and SLA are not treated as interchangeable by the model. The preprocessing pipeline must document which variable is supplied and maintain a consistent channel ordering.
 
-`ModelConfig.__post_init__` now raises explicit, descriptive
-`ValueError`s (not bare `assert`s) for invalid settings, including:
-`in_channels`/`out_depths`/`base_channels` `>= 1`; `num_stages`/
-`channel_multiplier` `>= 1`; `max_channels >= base_channels`;
-`cbam_reduction_ratio >= 1`; `cbam_spatial_kernel_size` odd and `>= 3`;
-`conv_kernel_size` odd; `dropout` within `[0, 1]`; `norm`,
-`downsample_mode`, `upsample_mode` restricted to their supported string
-values; `group_norm_groups >= 1` when `norm="group"`; and, if
-`target_depths` is provided, its length must equal `out_depths`.
+The model does not impose physical meaning on individual channel indices; it only expects the configured number of channels.
 
-### Normalization options, including GroupNorm
+The current `ModelConfig` defaults (`in_channels=5`, `out_depths=13`) are retained from an earlier working test specification. They are configurable placeholders, not a statement that the final dataset must use those values.
 
-`ConvBlock` (`models/blocks.py`) now supports three normalization modes:
+---
 
-- `norm="batch"` (default, unchanged) — `nn.BatchNorm2d`. Normalizes
-  across the batch dimension; statistics are more stable with larger
-  batch sizes but can become noisy/unstable with very small batches.
-- `norm="group"` (**new**) — `nn.GroupNorm`. Normalizes within each
-  sample (across channel groups), independent of batch size — useful
-  because the real training dataset may be small and batch size may be
-  limited, where BatchNorm's running statistics tend to be less
-  reliable. This is presented as **an option to evaluate**, not a
-  claim that it is automatically superior to BatchNorm — the right
-  choice depends on the eventual batch size and dataset characteristics.
-- `norm="none"` (unchanged) — no normalization layer.
+## 4. Configuration
 
-**GroupNorm channel-compatibility handling:** GroupNorm requires
-`num_groups` to evenly divide the layer's channel count. Because this
-model's channel count grows per stage (`base_channels * channel_multiplier ** stage`,
-capped at `max_channels`), a single fixed `group_norm_groups` is not
-guaranteed to divide every stage's channel count. Rather than raising a
-configuration error for every such mismatch, each `GroupNorm` layer
-independently resolves a **safe group count** via
-`ModelConfig.safe_group_count(num_channels)` / the internal
-`_safe_group_count` helper in `blocks.py`: the largest divisor of that
-layer's channel count that is `<= group_norm_groups`. This keeps
-GroupNorm usable across arbitrary `base_channels`/`channel_multiplier`
-combinations without the caller having to hand-tune the group count per
-stage. Existing BatchNorm and no-normalization modes are unchanged and
-were re-tested (Case 1 and Case 6 in the test suite) to confirm nothing
-broke.
+Model parameters are defined in `configs/model_config.py` using the `ModelConfig` dataclass.
 
-## 4. Target-depth channel mapping
+| Parameter | Description |
+|---|---|
+| `in_channels` | Number of input surface-variable channels (`C`) |
+| `out_depths` | Number of output depth channels (`D`) |
+| `target_depths` | Optional physical-depth metadata for output channels |
+| `base_channels` | Channel count after the input convolution |
+| `num_stages` | Number of encoder downsampling stages |
+| `channel_multiplier` | Channel growth factor at each encoder stage |
+| `max_channels` | Maximum permitted channel count |
+| `use_cbam` | Enables or disables CBAM attention |
+| `cbam_reduction_ratio` | Channel-attention MLP reduction ratio |
+| `cbam_spatial_kernel_size` | Spatial-attention convolution kernel size |
+| `conv_kernel_size` | Convolution kernel size used in convolution blocks |
+| `norm` | Normalization mode: `batch`, `group`, or `none` |
+| `group_norm_groups` | Requested GroupNorm group count |
+| `activation` | Activation function: `relu` or `leaky_relu` |
+| `dropout` | Dropout probability |
+| `downsample_mode` | Downsampling method: `maxpool` or `stride` |
+| `upsample_mode` | Upsampling method: `bilinear`, `nearest`, or `transpose` |
 
-`out_depths` (`D`) is only a **count** — the model has no notion of what
-physical depth each output channel represents; it just produces `D`
-regression channels. The mapping from output-channel index to a physical
-depth in meters must be maintained by the training/evaluation pipeline,
-**not** by this model's architecture.
+### Configuration Validation
 
-For the current working specification, the intended target depths are:
+`ModelConfig.__post_init__` performs explicit validation and raises descriptive `ValueError` exceptions for invalid configurations.
 
-```
-10, 20, 50, 75, 100, 125, 150, 200, 300, 500, 700, 800, 1000  (meters)
-```
+The checks include:
 
-These are **not assumed to be finalized** — they depend on the
-preprocessing configuration. If useful, `ModelConfig.target_depths` can
-optionally carry this list as metadata (validated to have exactly
-`out_depths` entries if provided), purely for bookkeeping — it is never
-read by the model's forward pass or architecture logic.
+- `in_channels`, `out_depths`, and `base_channels` must be at least `1`.
+- `num_stages` and `channel_multiplier` must be at least `1`.
+- `max_channels` must be greater than or equal to `base_channels`.
+- `cbam_reduction_ratio` must be at least `1`.
+- `cbam_spatial_kernel_size` must be odd and at least `3`.
+- `conv_kernel_size` must be odd.
+- `dropout` must be within `[0, 1]`.
+- `norm`, `downsample_mode`, and `upsample_mode` must use supported values.
+- `group_norm_groups` must be at least `1` when `norm="group"`.
+- If `target_depths` is supplied, its length must equal `out_depths`.
 
-## 5. Repository Structure
+### Normalization Options
 
-```
-models/
-    __init__.py
-    cbam.py          # ChannelAttention, SpatialAttention, CBAM
-    blocks.py         # ConvBlock, Downsample, Upsample, EncoderBlock, DecoderBlock
-    cbam_unet.py       # CBAMUNet — full model
-configs/
-    model_config.py    # ModelConfig dataclass
-scripts/
-    test_model.py      # shape/sanity/backward-pass/embedding test suite
-README.md
+`ConvBlock` in `models/blocks.py` supports three normalization modes.
+
+| Mode | Implementation | Description |
+|---|---|---|
+| `batch` | `nn.BatchNorm2d` | Normalizes using batch statistics; may be less reliable with very small batches |
+| `group` | `nn.GroupNorm` | Normalizes within each sample and is independent of batch size |
+| `none` | No normalization layer | Disables normalization |
+
+**GroupNorm compatibility handling**
+
+GroupNorm requires the number of groups to divide the channel count evenly. Since the model's channel count can change between stages, the configured group count may not divide every layer's channel count.
+
+To handle this, the implementation resolves a safe group count independently for each layer:
+
+- Uses `ModelConfig.safe_group_count(num_channels)` or the internal `_safe_group_count` helper.
+- Selects the largest divisor of the layer's channel count that is less than or equal to `group_norm_groups`.
+- Avoids requiring users to manually configure a different group count for every stage.
+
+GroupNorm is provided as an option to evaluate, not as a claim that it is always better than BatchNorm. The appropriate choice depends on the eventual dataset and training batch size.
+
+---
+
+## 5. Target-Depth Mapping
+
+`out_depths` (`D`) defines only the number of output channels. The model itself does not assign a physical depth in metres to each output channel.
+
+The mapping between output-channel index and physical depth must be maintained by the training and evaluation pipeline.
+
+The target-depth list documented in the current model specification is:
+
+```text
+10, 20, 50, 75, 100, 125, 150, 200, 300, 500, 700, 800, 1000 metres
 ```
 
-## 6. How to Run the Tests
+This list is not assumed to be finalized. It depends on the preprocessing configuration.
 
-```bash
-cd oceanembed
-python scripts/test_model.py
+If useful, `ModelConfig.target_depths` can store the physical-depth list as optional metadata. When provided, its length must match `out_depths`. The model does not use this metadata in its forward pass or architecture logic.
+
+---
+
+## 6. Repository Structure
+
+```text
+oceanembed/
+│
+├── models/
+│   ├── __init__.py
+│   ├── cbam.py              # ChannelAttention, SpatialAttention, CBAM
+│   ├── blocks.py            # ConvBlock, Downsample, Upsample,
+│   │                        # EncoderBlock, DecoderBlock
+│   └── cbam_unet.py         # CBAMUNet model
+│
+├── configs/
+│   └── model_config.py      # ModelConfig dataclass and validation
+│
+├── scripts/
+│   └── test_model.py        # Model validation and test suite
+│
+└── README.md
 ```
 
-The script runs, in order:
+---
 
-1. **7 forward-pass shape/sanity cases** (the original 6 plus a new
-   GroupNorm case): configurable `C` (5, 8, 9), configurable `D` (13,
-   20), a non-square size (80×120), the 301×481 non-power-of-2-divisible
-   stress test, a 4-stage stride/transpose variant, CBAM enabled and
-   disabled, and GroupNorm at batch size 1. Each checks output shape
-   equals `[B, D, H, W]` and `torch.isfinite` passes on the output.
-2. **3 backward-pass / optimizer-step cases** (new): forward → MSE loss
-   → `loss.backward()` → check every trainable parameter received a
-   finite gradient → one `torch.optim.Adam` step, run on the primary
-   spec, the 301×481-derived config, and the GroupNorm config.
-3. **2 embedding-extraction cases** (new): calls
-   `forward_with_embedding()` on the primary spec and on an odd-spatial-
-   dimension input, and reports input/embedding/output shapes.
-4. A full architecture summary (parameter counts per module) for the
-   primary spec.
+## 7. Running the Tests
 
-## 7. Test Results (software-level only — NOT scientific validation)
+From the repository root, run:
 
-Environment: Python 3.12.3, PyTorch 2.14.0+cu130 (CPU execution used for
-this test run).
-
-Command:
 ```bash
 python scripts/test_model.py
 ```
 
-**Forward-pass cases — all 7 passed** (shape match, finite output):
+The test script performs the following checks.
 
-| Case | Input | Output | Params |
-|---|---|---|---|
-| Current spec (C=5, D=13) | `[2, 5, 64, 64]` | `[2, 13, 64, 64]` | 3,454,927 |
-| Alternate config (C=9, D=20) | `[1, 9, 96, 96]` | `[1, 20, 96, 96]` | 1,946,089 |
-| Non-square size | `[2, 5, 80, 120]` | `[2, 13, 80, 120]` | 3,454,927 |
-| Odd size 301×481 | `[1, 5, 301, 481]` | `[1, 13, 301, 481]` | 866,053 |
-| Stride/transpose variant, 4 stages | `[2, 5, 67, 53]` | `[2, 13, 67, 53]` | 4,519,145 |
+### 1. Forward-pass shape and sanity tests
+
+Seven cases check output dimensions and numerical finiteness. They cover:
+
+- Different input-channel counts (`C = 5, 8, 9`).
+- Different output-depth counts (`D = 13, 20`).
+- Non-square input dimensions (`80 × 120`).
+- Odd, non-power-of-two-divisible dimensions (`301 × 481`).
+- A four-stage stride/transpose configuration.
+- CBAM enabled and disabled.
+- GroupNorm with batch size `1`.
+
+Each case checks that the output shape is `[B, D, H, W]` and that all output values are finite.
+
+### 2. Backward-pass and optimizer-step tests
+
+Three cases run:
+
+1. Forward pass.
+2. MSE loss calculation using random data.
+3. `loss.backward()`.
+4. Finite-gradient checks for trainable parameters.
+5. One `torch.optim.Adam` optimizer step.
+
+The cases cover the primary configuration, a configuration derived from the `301 × 481` stress test, and a GroupNorm configuration.
+
+### 3. Embedding-extraction tests
+
+Two cases call `forward_with_embedding()` and report input, embedding, and output shapes:
+
+- The primary test configuration.
+- An input with odd spatial dimensions.
+
+### 4. Architecture summary
+
+The script also prints a model summary, including parameter counts per module, for the primary configuration.
+
+---
+
+## 8. Test Results
+
+**Validation type:** software-level testing only. These results do not demonstrate scientific accuracy or performance on real ocean observations.
+
+**Recorded test environment:**
+
+- Python `3.12.3`
+- PyTorch `2.14.0+cu130`
+- CPU execution
+
+**Command:**
+
+```bash
+python scripts/test_model.py
+```
+
+### Forward-Pass Tests — 7 Passed
+
+All seven cases passed the output-shape and finite-value checks.
+
+| Case | Input shape | Output shape | Parameters |
+|---|---:|---:|---:|
+| Current test spec (`C=5`, `D=13`) | `[2, 5, 64, 64]` | `[2, 13, 64, 64]` | 3,454,927 |
+| Alternate config (`C=9`, `D=20`) | `[1, 9, 96, 96]` | `[1, 20, 96, 96]` | 1,946,089 |
+| Non-square input | `[2, 5, 80, 120]` | `[2, 13, 80, 120]` | 3,454,927 |
+| Odd-size stress test | `[1, 5, 301, 481]` | `[1, 13, 301, 481]` | 866,053 |
+| Stride/transpose, 4 stages | `[2, 5, 67, 53]` | `[2, 13, 67, 53]` | 4,519,145 |
 | CBAM disabled | `[2, 5, 64, 64]` | `[2, 13, 64, 64]` | 3,409,933 |
-| **GroupNorm (new), B=1, C=8** | `[1, 8, 64, 64]` | `[1, 13, 64, 64]` | 1,945,698 |
+| GroupNorm (`B=1`, `C=8`) | `[1, 8, 64, 64]` | `[1, 13, 64, 64]` | 1,945,698 |
 
-**Backward-pass / optimizer-step cases — all 3 PASS:**
+### Backward-Pass and Optimizer-Step Tests — 3 Passed
 
-| Case | Loss (MSE, random data) | Grad check | Adam step |
-|---|---|---|---|
-| Current spec, `[2,5,64,64]` | 1.009605 (finite) | PASS (91/91 params) | PASS |
-| 301×481-derived, `[1,5,61,97]` | 1.045344 (finite) | PASS (91/91 params) | PASS |
-| GroupNorm, `[1,8,64,64]` | 1.031174 (finite) | PASS (91/91 params) | PASS |
+| Case | MSE loss on random data | Gradient check | Adam step |
+|---|---:|---|---|
+| Current spec, `[2, 5, 64, 64]` | 1.009605 | PASS (91/91 parameters) | PASS |
+| `301 × 481`-derived config, `[1, 5, 61, 97]` | 1.045344 | PASS (91/91 parameters) | PASS |
+| GroupNorm, `[1, 8, 64, 64]` | 1.031174 | PASS (91/91 parameters) | PASS |
 
-All trainable parameters received finite gradients in every case (0
-missing, 0 NaN/Inf) — this only confirms the computation graph is
-correctly connected; it says nothing about whether the model would learn
-anything useful from real data.
+All trainable parameters received finite gradients in every case: zero missing gradients and zero NaN/Inf gradients.
 
-**Embedding-extraction cases — both PASS:**
+These checks confirm that the computation graph is connected and that an optimizer step can execute. They do **not** establish that the model will learn useful relationships from real oceanographic data.
+
+### Embedding-Extraction Tests — 2 Passed
 
 | Case | Input shape | Embedding shape | Output shape |
 |---|---|---|---|
 | Current spec | `(2, 5, 64, 64)` | `(2, 256, 8, 8)` | `(2, 13, 64, 64)` |
-| Odd spatial dims | `(1, 5, 301, 481)` | `(1, 128, 37, 60)` | `(1, 13, 301, 481)` |
+| Odd spatial dimensions | `(1, 5, 301, 481)` | `(1, 128, 37, 60)` | `(1, 13, 301, 481)` |
 
-The embedding is a spatial feature map in both cases (never flattened to
-a vector), confirming `forward_with_embedding()` behaves correctly for
-both regular and non-power-of-2-divisible input sizes.
+Both tests confirm that the embedding remains a spatial feature map rather than being flattened into a vector.
 
-Primary-spec (`C=5, D=13, num_stages=3, base_channels=32`) parameter
-count: **3,454,927** (unchanged from the initial implementation — this
-revision did not add parameters to the default configuration; GroupNorm
-and the new metadata field are opt-in).
+### Primary Configuration Parameter Count
 
-## 8. Hidden-assumptions review (this revision)
+For the primary test configuration (`C=5`, `D=13`, `num_stages=3`, `base_channels=32`), the model contains:
 
-The full model was reviewed against the checklist below. No changes to
-the core architecture were needed — only the items marked "fixed" were
-touched:
+**3,454,927 parameters**
 
-- Hardcoded input channel counts: none found.
-- Hardcoded output depth counts: none found.
-- Hardcoded spatial dimensions: none found (H, W are read from the input
-  tensor at runtime everywhere).
-- Unsafe image-size assumptions: none beyond the already-handled
-  non-divisible-by-`2^num_stages` case, which the pad/crop alignment
-  logic covers.
-- Skip-connection / decoder / CBAM channel counts: re-traced stage by
-  stage; all consistent (`channels[i] -> channels[i+1]` in the encoder,
-  mirrored in the decoder).
-- Final activation: confirmed there is no sigmoid/softmax/clamp on the
-  output path — the output head is a plain `nn.Conv2d(..., kernel_size=1)`.
-- In-place ops / autograd hazards: `ReLU(inplace=True)` /
-  `LeakyReLU(inplace=True)` are used inside `ConvBlock`, but each
-  activation output is only consumed once downstream (by the next layer
-  in the `Sequential`, or by CBAM's out-of-place multiplicative gating);
-  no tensor that's still needed for backward is mutated in place. No bug
-  found here.
-- Unnecessary detaching: none found — `forward_with_embedding()` returns
-  the embedding without `.detach()` (fixed/confirmed this revision, see
-  §1 "Spatial embedding").
-- **Fixed:** `SpatialAttention`'s kernel-size check used a bare `assert`
-  (stripped under `python -O`); replaced with an explicit `ValueError`.
-- **Fixed:** `ModelConfig` validated only a subset of fields; extended to
-  cover all fields listed in §3.
+The recorded revision did not add parameters to this default configuration. GroupNorm and the optional target-depth metadata are opt-in.
 
-## 9. Remaining integration requirements
+---
 
-- Confirm the final `in_channels` (`C`) once the preprocessing pipeline
-  settles on the surface-variable set and channel ordering, and
-  construct `ModelConfig(in_channels=C, ...)` accordingly.
-- Confirm the final channel *ordering* (which index is SST, SSS, etc.) —
-  this model is order-agnostic, but the preprocessing pipeline and any
-  downstream analysis must agree on a fixed ordering.
-- Confirm the final `out_depths` (`D`) and, if useful, populate
-  `ModelConfig.target_depths` with the confirmed physical depths once
-  finalized (currently only a placeholder list is documented in §4, not
-  assumed by the code).
-- Decide on a masking strategy for land pixels / missing data (e.g. via
-  the land-sea mask channel) — not implemented in this model; NaNs over
-  land must be handled upstream in preprocessing before tensors reach
-  this model, since the model has no NaN-handling logic of its own.
-- Decide on `norm="batch"` vs `"group"` once the real training batch
-  size is known — this is a dataset/hardware decision to make later, not
-  something this model can resolve on its own.
-- Training loop, loss function choice (beyond the sanity-test MSE),
-  learning-rate schedule, dataset loader, and evaluation metrics remain
-  unimplemented, per the brief.
+## 9. Implementation Review
+
+The model implementation was reviewed for hidden assumptions and common architectural issues.
+
+| Review item | Result |
+|---|---|
+| Hardcoded input-channel count | None found |
+| Hardcoded output-depth count | None found |
+| Hardcoded spatial dimensions | None found |
+| Non-divisible spatial dimensions | Handled through decoder alignment |
+| Encoder/decoder channel compatibility | Reviewed and consistent |
+| Skip-connection channel compatibility | Reviewed |
+| Final output activation | No sigmoid, softmax, or clamp |
+| In-place activation/autograd hazards | Reviewed; no issue identified |
+| Unnecessary embedding detachment | None; embedding remains connected to autograd |
+| Spatial-attention kernel validation | Replaced bare `assert` with explicit `ValueError` |
+| Model configuration validation | Extended to cover the documented configuration fields |
+
+The review found no need to change the core architecture in the recorded revision. The changes focused on configuration validation, normalization options, and test coverage.
+
+---
+
+## 10. Remaining Work and Integration Requirements
+
+The following tasks remain before the model can be integrated into a complete training and evaluation workflow.
+
+- [ ] **Finalize input-channel count:** confirm `C` after the preprocessing pipeline finalizes the surface-variable set.
+- [ ] **Finalize input-channel ordering:** document a fixed mapping between channel indices and variables such as SST, SSS, SSH/SLA, currents, and winds.
+- [ ] **Finalize output-depth count:** confirm `D` and the physical depth associated with each output channel.
+- [ ] **Update depth metadata:** populate `ModelConfig.target_depths` with the finalized physical depths, if required.
+- [ ] **Define land and missing-data handling:** choose a masking strategy. NaNs over land must be handled upstream; this model does not currently implement NaN handling.
+- [ ] **Select normalization:** evaluate `norm="batch"` versus `norm="group"` once the real training batch size and dataset characteristics are known.
+- [ ] **Implement the dataset loader:** connect preprocessed oceanographic data to the model.
+- [ ] **Implement the training pipeline:** add the training loop, a task-appropriate loss function, and a learning-rate schedule.
+- [ ] **Implement evaluation:** define and calculate suitable evaluation metrics using real data.
+
+The current MSE calculation is used only for software sanity testing. The final training loss and evaluation metrics have not yet been selected or implemented.
+
+---
+
+## Acknowledgement of Validation Scope
+
+The tests in this repository establish that the implemented model can execute forward and backward passes across the documented configurations, preserve spatial output dimensions, extract its bottleneck embedding, and complete optimizer steps with finite gradients.
+
+They do not establish predictive accuracy, oceanographic validity, or generalization to unseen observations. Those require training and evaluation using the project's real, appropriately preprocessed oceanographic datasets.
