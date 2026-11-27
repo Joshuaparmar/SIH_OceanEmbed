@@ -23,37 +23,60 @@ revision — only configuration, validation, normalization options, and
 test coverage were extended.
 
 ```
-Input [B, C, H, W]
-    │
-    ▼
-Input Conv Block (C -> base_channels)
-    │
-    ├──────────────────────────────────────────────┐  skip 0
-    ▼                                               │
-Encoder Block 0 (+CBAM) ── Downsample (÷2)          │
-    │                                               │
-    ├──────────────────────────────────────────────┼──┐ skip 1
-    ▼                                               │  │
-Encoder Block 1 (+CBAM) ── Downsample (÷2)          │  │
-    │                                               │  │
-    ├──────────────────────────────────────────────┼──┼──┐ skip 2
-    ▼                                               │  │  │
-Encoder Block 2 (+CBAM) ── Downsample (÷2)          │  │  │
-    │                                               │  │  │
-    ▼                                               │  │  │
-Bottleneck Conv (+CBAM)  ◄── compact spatial embedding  │  │
-    │                                               │  │  │
-    ▼                                               │  │  │
-Decoder Block 0 (upsample + concat skip 2 + conv +CBAM) ◄┘  │
-    ▼                                               │
-Decoder Block 1 (upsample + concat skip 1 + conv +CBAM) ◄┘
-    ▼
-Decoder Block 2 (upsample + concat skip 0 + conv +CBAM)
-    ▼
-1x1 Conv output head (-> D channels, no activation)
-    │
-    ▼
-Output [B, D, H, W]
+
+flowchart TB
+    A(["Input Tensor<br/>[B, C, H, W]"])
+
+    subgraph ENC["ENCODER PATH"]
+        direction TB
+        B["Input Conv Block<br/>C → base_channels"]
+        E0["Encoder Block 0<br/>Conv + CBAM"]
+        D0["Downsample × 2"]
+        E1["Encoder Block 1<br/>Conv + CBAM"]
+        D1["Downsample × 2"]
+        E2["Encoder Block 2<br/>Conv + CBAM"]
+        D2["Downsample × 2"]
+
+        B --> E0 --> D0 --> E1 --> D1 --> E2 --> D2
+    end
+
+    BN["BOTTLENECK<br/>Conv + CBAM<br/>Compact Spatial Embedding"]
+
+    subgraph DEC["DECODER PATH"]
+        direction TB
+        U0["Decoder Block 0<br/>Upsample + Concat Skip 2<br/>Conv + CBAM"]
+        U1["Decoder Block 1<br/>Upsample + Concat Skip 1<br/>Conv + CBAM"]
+        U2["Decoder Block 2<br/>Upsample + Concat Skip 0<br/>Conv + CBAM"]
+
+        U0 --> U1 --> U2
+    end
+
+    O["1 × 1 Conv Output Head<br/>D Channels · No Activation"]
+    Y(["Output Tensor<br/>[B, D, H, W]"])
+
+    A --> B
+    D2 --> BN --> U0
+    U2 --> O --> Y
+
+    E2 -. "Skip 2" .-> U0
+    E1 -. "Skip 1" .-> U1
+    B -. "Skip 0" .-> U2
+
+    classDef input fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
+    classDef encoder fill:#dcfce7,stroke:#16a34a,color:#14532d,stroke-width:1.5px
+    classDef decoder fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-width:1.5px
+    classDef bottleneck fill:#f3e8ff,stroke:#9333ea,color:#581c87,stroke-width:2px
+    classDef output fill:#dbeafe,stroke:#2563eb,color:#1e3a8a,stroke-width:2px
+
+    class A,Y input
+    class B,E0,D0,E1,D1,E2,D2 encoder
+    class U0,U1,U2 decoder
+    class BN bottleneck
+    class O output
+
+    style ENC fill:#f0fdf4,stroke:#16a34a,stroke-width:2px
+    style DEC fill:#fffbeb,stroke:#d97706,stroke-width:2px
+
 ```
 
 - **Input conv block**: maps the `C` surface variables to `base_channels`.
